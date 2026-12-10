@@ -13,6 +13,16 @@ function Get-InventarioEquipo {
         }
     })
 
+    $red = @(Get-CimInstance -ClassName Win32_NetworkAdapterConfiguration -Filter 'IPEnabled=True' | ForEach-Object {
+        [pscustomobject]@{
+            Adaptador = $_.Description
+            IPv4      = ($_.IPAddress | Where-Object { $_ -notlike '*:*' }) -join ', '
+            MAC       = $_.MACAddress
+            Puerta    = $_.DefaultIPGateway -join ', '
+            DHCP      = $_.DHCPEnabled
+        }
+    })
+
     [pscustomobject]@{
         Equipo           = $cs.Name
         Fabricante       = $cs.Manufacturer
@@ -23,6 +33,7 @@ function Get-InventarioEquipo {
         CPU              = $cpu.Name
         UltimoArranque   = $os.LastBootUpTime
         Discos           = $discos
+        Red              = $red
     }
 }
 
