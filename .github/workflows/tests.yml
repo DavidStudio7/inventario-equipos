@@ -1,0 +1,27 @@
+name: Tests
+
+# Cuándo se ejecuta: en cada push a main y en cada pull request
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  pester:
+    name: Tests con Pester
+    # Máquina Windows en la nube de GitHub
+    runs-on: windows-latest
+
+    steps:
+      - name: Descargar el código del repositorio
+        uses: actions/checkout@v4
+
+      - name: Instalar Pester
+        shell: powershell
+        run: Install-Module -Name Pester -MinimumVersion 5.5.0 -Scope CurrentUser -Force -SkipPublisherCheck
+
+      - name: Ejecutar los tests
+        shell: powershell
+        run: |
+          Import-Module Pester -MinimumVersion 5.5.0
+          Invoke-Pester -Path ./tests -Output Detailed -CI
