@@ -46,12 +46,51 @@ function Get-InventarioEquipo {
         NumeroSerie      = $bios.SerialNumber
         SistemaOperativo = $os.Caption
         RamGB            = [math]::Round($cs.TotalPhysicalMemory / 1GB, 1)
-        CPU              = $cpu.Name
-        UltimoArranque   = $os.LastBootUpTime
+        CPU              = $cpu.Name.Trim()
+        UltimoArranque   = $os.LastBootUpTime.ToString('dd/MM/yyyy HH:mm')
         Discos           = $discos
         Red              = $red
         Software         = $software
     }
 }
 
-Get-InventarioEquipo
+# ---------- Programa principal ----------
+
+# 1. Preparar la carpeta de salida y el nombre de los archivos
+$carpetaSalida = Join-Path -Path $PSScriptRoot -ChildPath 'salida'
+if (-not (Test-Path -Path $carpetaSalida)) {
+    New-Item -ItemType Directory -Path $carpetaSalida | Out-Null
+}
+$fecha = Get-Date -Format 'yyyy-MM-dd_HHmm'
+$base  = Join-Path -Path $carpetaSalida -ChildPath "inventario_$fecha"
+
+# 2. Recoger los datos
+$equipo = Get-InventarioEquipo
+
+# 3. JSON con todos los datos
+$equipo | ConvertTo-Json -Depth 4 | Set-Content -Path "$base.json" -Encoding UTF8
+
+# 4. CSV resumen (una fila por equipo)
+$discoC = $equipo.Discos | Where-Object { $_.Unidad -eq 'C:' }
+
+[pscustomobject]@{
+    Equipo           = $equipo.Equipo
+    Fabricante       = $equipo.Fabricante
+    Modelo           = $equipo.Modelo
+    NumeroSerie      = $equipo.NumeroSerie
+    SistemaOperativo = $equipo.SistemaOperativo
+    RamGB            = $equipo.RamGB
+    CPU              = $equipo.CPU
+    UltimoArranque   = $equipo.UltimoArranque
+    DiscoC_LibreGB   = $discoC.LibreGB
+    DiscoC_LibrePct  = $discoC.LibrePct
+    IPv4             = ($equipo.Red.IPv4 | Where-Object { $_ }) -join ', '
+    Programas        = $equipo.Software.Count
+} | Export-Csv -Path "$base.csv" -NoTypeInformation -Delimiter ';' -Encoding UTF8
+
+# 5. CSV de software (una fila por programa)
+$equipo.Software |
+    Select-Object @{ Name = 'Equipo'; Expression = { $equipo.Equipo } }, Nombre, Version, Editor |
+    Export-Csv -Path "${base}_software.csv" -NoTypeInformation -Delimiter ';' -Encoding UTF8
+
+Write-Host "Inventario de $($equipo.Equipo) guardado en: $carpetaSalida" -ForegroundColor Green
