@@ -1,57 +1,121 @@
-﻿function Get-InventarioEquipo {
-    $cs   = Get-CimInstance -ClassName Win32_ComputerSystem
-    $os   = Get-CimInstance -ClassName Win32_OperatingSystem
-    $bios = Get-CimInstance -ClassName Win32_BIOS
-    $cpu  = Get-CimInstance -ClassName Win32_Processor
+﻿param(
+    [string[]]$ComputerName = @($env:COMPUTERNAME),
+    [System.Management.Automation.PSCredential]$Credential
+)
 
-    $discos = @(Get-CimInstance -ClassName Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object {
-        [pscustomobject]@{
-            Unidad   = $_.DeviceID
-            TotalGB  = [math]::Round($_.Size / 1GB, 1)
-            LibreGB  = [math]::Round($_.FreeSpace / 1GB, 1)
-            LibrePct = [math]::Round($_.FreeSpace / $_.Size * 100, 1)
-        }
-    })
-
-    $red = @(Get-CimInstance -ClassName Win32_NetworkAdapterConfiguration -Filter 'IPEnabled=True' | ForEach-Object {
-        [pscustomobject]@{
-            Adaptador = $_.Description
-            IPv4      = ($_.IPAddress | Where-Object { $_ -notlike '*:*' }) -join ', '
-            MAC       = $_.MACAddress
-            Puerta    = $_.DefaultIPGateway -join ', '
-            DHCP      = $_.DHCPEnabled
-        }
-    })
-
-    $rutasSoftware = @(
-        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
-        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+function Get-InventarioEquipo {
+    param(
+        [string]$ComputerName,
+        [System.Management.Automation.PSCredential]$Credential
     )
 
-    $software = @(Get-ItemProperty -Path $rutasSoftware -ErrorAction SilentlyContinue |
-        Where-Object { $_.DisplayName -and $_.SystemComponent -ne 1 } |
-        ForEach-Object {
-            [pscustomobject]@{
-                Nombre  = $_.DisplayName
-                Version = $_.DisplayVersion
-                Editor  = $_.Publisher
-            }
-        } |
-        Sort-Object -Property Nombre)
+    # Este bloque se ejecuta EN el equipo que se inventaría
+    $bloque = {
+        $cs   = Get-CimInstance -ClassName Win32_ComputerSystem
+        $os   = Get-CimInstance -ClassName Win32_OperatingSystem
+        $bios = Get-CimInstance -ClassName Win32_BIOS
+        $cpu  = Get-CimInstance -ClassName Win32_Processor
 
-    [pscustomobject]@{
-        Equipo           = $cs.Name
-        Fabricante       = $cs.Manufacturer
-        Modelo           = $cs.Model
-        NumeroSerie      = $bios.SerialNumber
-        SistemaOperativo = $os.Caption
-        RamGB            = [math]::Round($cs.TotalPhysicalMemory / 1GB, 1)
-        CPU              = $cpu.Name.Trim()
-        UltimoArranque   = $os.LastBootUpTime.ToString('dd/MM/yyyy HH:mm')
-        DiasEncendido    = [math]::Round(((Get-Date) - $os.LastBootUpTime).TotalDays, 1)
-        Discos           = $discos
-        Red              = $red
-        Software         = $software
+        $discos = @(Get-CimInstance -ClassName Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object {
+            [pscustomobject]@{
+                Unidad   = $_.DeviceID
+                TotalGB  = [math]::Round($_.Size / 1GB, 1)
+                LibreGB  = [math]::Round($_.FreeSpace / 1GB, 1)
+                LibrePct = [math]::Round($_.FreeSpace / $_.Size * 100, 1)
+            }
+        })
+
+        $red = @(Get-CimInstance -ClassName Win32_NetworkAdapterConfiguration -Filter 'IPEnabled=True' | ForEach-Object {
+            [pscustomobject]@{
+                Adaptador = $_.Description
+                IPv4      = ($_.IPAddress | Where-Object { $_ -notlike '*:*' }) -join ', '
+                MAC       = $_.MACAddress
+                Puerta    = $_.DefaultIPGateway -join ', '
+                DHCP      = $_.DHCPEnabled
+            }
+        })
+
+        $rutasSoftware = @(
+            'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
+            'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+        )
+
+        $software = @(Get-ItemProperty -Path $rutasSoftware -ErrorAction SilentlyContinue |
+            Where-Object { $_.DisplayName -and $_.SystemComponent -ne 1 } |
+            ForEach-Object {
+                [pscustomobject]@{
+                    Nombre  = $_.DisplayName
+                    Version = $_.DisplayVersion
+                    Editor  = $_.Publisher
+                }
+            } |
+            Sort-Object -Property Nombre)
+
+        [pscustomobject]@{
+            Equipo           = $cs.Name
+            Fabricante       = $cs.Manufacturer
+            Modelo           = $cs.Model
+            NumeroSerie      = $bios.SerialNumber
+            SistemaOperativo = $os.Caption
+            RamGB            = [math]::Round($cs.TotalPhysicalMemory / 1GB, 1)
+            CPU              = $cpu.Name.Trim()
+            UltimoArranque   = $os.LastBootUpTime.ToString('dd/MM/yyyy HH:mm')
+            DiasEncendido    = [math]::Round(((Get-Date) - $os.LastBootUpTime).TotalDays, 1)
+            Discos           = $discos
+            Red              = $red
+            Software         = $software
+        }
+    }
+
+    try {
+        if ($ComputerName -eq $env:COMPUTERNAME -or $ComputerName -eq 'localhost') {
+            # Equipo local: ejecutamos el bloque aquí mismo
+            $datos = & $bloque
+        }
+        elseif ($Credential) {
+            # Equipo remoto con credenciales
+            $datos = Invoke-Command -ComputerName $ComputerName -Credential $Credential -ScriptBlock $bloque -ErrorAction Stop
+        }
+        else {
+            # Equipo remoto con el usuario actual
+            $datos = Invoke-Command -ComputerName $ComputerName -ScriptBlock $bloque -ErrorAction Stop
+        }
+
+        [pscustomobject]@{
+            Equipo           = $datos.Equipo
+            Estado           = 'OK'
+            Error            = $null
+            Fabricante       = $datos.Fabricante
+            Modelo           = $datos.Modelo
+            NumeroSerie      = $datos.NumeroSerie
+            SistemaOperativo = $datos.SistemaOperativo
+            RamGB            = $datos.RamGB
+            CPU              = $datos.CPU
+            UltimoArranque   = $datos.UltimoArranque
+            DiasEncendido    = $datos.DiasEncendido
+            Discos           = @($datos.Discos)
+            Red              = @($datos.Red)
+            Software         = @($datos.Software)
+        }
+    }
+    catch {
+        # Si el equipo no responde, devolvemos un objeto con el error en vez de parar todo
+        [pscustomobject]@{
+            Equipo           = $ComputerName.ToUpper()
+            Estado           = 'Error'
+            Error            = $_.Exception.Message
+            Fabricante       = $null
+            Modelo           = $null
+            NumeroSerie      = $null
+            SistemaOperativo = $null
+            RamGB            = $null
+            CPU              = $null
+            UltimoArranque   = $null
+            DiasEncendido    = $null
+            Discos           = @()
+            Red              = @()
+            Software         = @()
+        }
     }
 }
 
@@ -60,6 +124,11 @@ function Get-AlertasEquipo {
         $Equipo,
         $Umbrales
     )
+
+    # Regla 0: si no se pudo conectar, no hay nada más que revisar
+    if ($Equipo.Estado -ne 'OK') {
+        return [pscustomobject]@{ Nivel = 'Critico'; Mensaje = "No se pudo inventariar: $($Equipo.Error)" }
+    }
 
     $alertas = @()
 
@@ -113,10 +182,11 @@ function ConvertTo-InformeHtml {
         $Equipos
     )
 
-    $fecha       = Get-Date -Format 'dd/MM/yyyy HH:mm'
-    $total       = @($Equipos).Count
-    $conCriticos = @($Equipos | Where-Object { @($_.Alertas | Where-Object { $_.Nivel -eq 'Critico' }).Count -gt 0 }).Count
-    $conAvisos   = @($Equipos | Where-Object { @($_.Alertas | Where-Object { $_.Nivel -eq 'Aviso' }).Count -gt 0 }).Count
+    $fecha        = Get-Date -Format 'dd/MM/yyyy HH:mm'
+    $total        = @($Equipos).Count
+    $noAccesibles = @($Equipos | Where-Object { $_.Estado -ne 'OK' }).Count
+    $conCriticos  = @($Equipos | Where-Object { @($_.Alertas | Where-Object { $_.Nivel -eq 'Critico' }).Count -gt 0 }).Count
+    $conAvisos    = @($Equipos | Where-Object { @($_.Alertas | Where-Object { $_.Nivel -eq 'Aviso' }).Count -gt 0 }).Count
 
     # Una fila de la tabla principal por cada equipo
     $filas = foreach ($eq in $Equipos) {
@@ -127,6 +197,11 @@ function ConvertTo-InformeHtml {
         if ($criticos -gt 0) { $etiquetas += "<span class='etiqueta critico'>$criticos crítica(s)</span> " }
         if ($avisos -gt 0)   { $etiquetas += "<span class='etiqueta aviso'>$avisos aviso(s)</span>" }
         if ($etiquetas -eq '') { $etiquetas = "<span class='etiqueta ok'>Sin alertas</span>" }
+
+        if ($eq.Estado -ne 'OK') {
+            "<tr class='error'><td><strong>$($eq.Equipo)</strong></td><td colspan='5'>No accesible: $($eq.Error)</td><td>$etiquetas</td></tr>"
+            continue
+        }
 
         $discoC = $eq.Discos | Where-Object { $_.Unidad -eq 'C:' }
         $usado  = [math]::Round(100 - $discoC.LibrePct)
@@ -144,8 +219,12 @@ function ConvertTo-InformeHtml {
 "@
     }
 
-    # Una tarjeta de detalle por cada equipo
+    # Una tarjeta de detalle por cada equipo accesible
     $detalles = foreach ($eq in $Equipos) {
+        if ($eq.Estado -ne 'OK') {
+            continue
+        }
+
         $listaAlertas = ($eq.Alertas | ForEach-Object {
             "<li class='$($_.Nivel.ToLower())'>$($_.Mensaje)</li>"
         }) -join "`n"
@@ -173,7 +252,7 @@ function ConvertTo-InformeHtml {
   <table><tr><th>Unidad</th><th>Total</th><th>Libre</th><th>% libre</th></tr>$filasDiscos</table>
   <h3>Red</h3>
   <table><tr><th>Adaptador</th><th>IPv4</th><th>MAC</th><th>Puerta de enlace</th></tr>$filasRed</table>
-  <h3>Software instalado ($($eq.Software.Count))</h3>
+  <h3>Software instalado ($(@($eq.Software).Count))</h3>
   <table><tr><th>Programa</th><th>Versión</th><th>Editor</th></tr>$filasSoftware</table>
 </section>
 "@
@@ -203,6 +282,7 @@ function ConvertTo-InformeHtml {
   table { width: 100%; border-collapse: collapse; }
   th, td { text-align: left; padding: 8px; border-bottom: 1px solid #e5e7eb; vertical-align: top; }
   th { background: #f9fafb; font-size: 12px; text-transform: uppercase; color: #6b7280; }
+  tr.error td { background: #fee2e2; }
   small, .suave { color: #6b7280; }
   .etiqueta { display: inline-block; padding: 2px 8px; border-radius: 999px; font-size: 12px; font-weight: 600; }
   .etiqueta.critico { background: #fee2e2; color: #b91c1c; }
@@ -226,6 +306,7 @@ function ConvertTo-InformeHtml {
     <div class='cifra'><b>$total</b>Equipos</div>
     <div class='cifra critico'><b>$conCriticos</b>Con alertas críticas</div>
     <div class='cifra aviso'><b>$conAvisos</b>Con avisos</div>
+    <div class='cifra critico'><b>$noAccesibles</b>No accesibles</div>
   </div>
   <section class='tarjeta'>
     <table>
@@ -242,68 +323,99 @@ function ConvertTo-InformeHtml {
 
 # ---------- Programa principal ----------
 
-# 1. Preparar la carpeta de salida y el nombre de los archivos
+# 1. Cargar la configuración (si no existe, paramos con un mensaje claro)
+$rutaUmbrales = Join-Path -Path $PSScriptRoot -ChildPath 'config\umbrales.psd1'
+if (-not (Test-Path -Path $rutaUmbrales)) {
+    Write-Host "ERROR: no se encuentra el archivo de configuración: $rutaUmbrales" -ForegroundColor Red
+    exit 1
+}
+$umbrales = Import-PowerShellDataFile -Path $rutaUmbrales
+
+# 2. Preparar la carpeta de salida (si no se puede crear, paramos)
 $carpetaSalida = Join-Path -Path $PSScriptRoot -ChildPath 'salida'
-if (-not (Test-Path -Path $carpetaSalida)) {
-    New-Item -ItemType Directory -Path $carpetaSalida | Out-Null
+try {
+    if (-not (Test-Path -Path $carpetaSalida)) {
+        New-Item -ItemType Directory -Path $carpetaSalida -ErrorAction Stop | Out-Null
+    }
+}
+catch {
+    Write-Host "ERROR: no se pudo crear la carpeta de salida: $($_.Exception.Message)" -ForegroundColor Red
+    exit 1
 }
 $fecha = Get-Date -Format 'yyyy-MM-dd_HHmm'
 $base  = Join-Path -Path $carpetaSalida -ChildPath "inventario_$fecha"
 
-# 2. Cargar los umbrales de las alertas
-$umbrales = Import-PowerShellDataFile -Path (Join-Path -Path $PSScriptRoot -ChildPath 'config\umbrales.psd1')
-
-# 3. Recoger los datos y calcular las alertas
-$equipo  = Get-InventarioEquipo
-$alertas = @(Get-AlertasEquipo -Equipo $equipo -Umbrales $umbrales)
-$equipo | Add-Member -NotePropertyName Alertas -NotePropertyValue $alertas
+# 3. Inventariar cada equipo y calcular sus alertas
+$equipos = @(foreach ($nombre in $ComputerName) {
+    Write-Host "Inventariando $nombre..." -ForegroundColor Cyan
+    $equipo  = Get-InventarioEquipo -ComputerName $nombre -Credential $Credential
+    $alertas = @(Get-AlertasEquipo -Equipo $equipo -Umbrales $umbrales)
+    $equipo | Add-Member -NotePropertyName Alertas -NotePropertyValue $alertas
+    $equipo
+})
 
 # 4. JSON con todos los datos
-$equipo | ConvertTo-Json -Depth 4 | Set-Content -Path "$base.json" -Encoding UTF8
+ConvertTo-Json -InputObject $equipos -Depth 4 | Set-Content -Path "$base.json" -Encoding UTF8
 
 # 5. CSV resumen (una fila por equipo)
-$discoC = $equipo.Discos | Where-Object { $_.Unidad -eq 'C:' }
+$filasResumen = foreach ($eq in $equipos) {
+    $discoC = $eq.Discos | Where-Object { $_.Unidad -eq 'C:' }
+    [pscustomobject]@{
+        Equipo           = $eq.Equipo
+        Estado           = $eq.Estado
+        Fabricante       = $eq.Fabricante
+        Modelo           = $eq.Modelo
+        NumeroSerie      = $eq.NumeroSerie
+        SistemaOperativo = $eq.SistemaOperativo
+        RamGB            = $eq.RamGB
+        CPU              = $eq.CPU
+        UltimoArranque   = $eq.UltimoArranque
+        DiasEncendido    = $eq.DiasEncendido
+        DiscoC_LibreGB   = $discoC.LibreGB
+        DiscoC_LibrePct  = $discoC.LibrePct
+        IPv4             = ($eq.Red.IPv4 | Where-Object { $_ }) -join ', '
+        Programas        = @($eq.Software).Count
+        AlertasCriticas  = @($eq.Alertas | Where-Object { $_.Nivel -eq 'Critico' }).Count
+        Avisos           = @($eq.Alertas | Where-Object { $_.Nivel -eq 'Aviso' }).Count
+        Error            = $eq.Error
+    }
+}
+$filasResumen | Export-Csv -Path "$base.csv" -NoTypeInformation -Delimiter ';' -Encoding UTF8
 
-[pscustomobject]@{
-    Equipo           = $equipo.Equipo
-    Fabricante       = $equipo.Fabricante
-    Modelo           = $equipo.Modelo
-    NumeroSerie      = $equipo.NumeroSerie
-    SistemaOperativo = $equipo.SistemaOperativo
-    RamGB            = $equipo.RamGB
-    CPU              = $equipo.CPU
-    UltimoArranque   = $equipo.UltimoArranque
-    DiasEncendido    = $equipo.DiasEncendido
-    DiscoC_LibreGB   = $discoC.LibreGB
-    DiscoC_LibrePct  = $discoC.LibrePct
-    IPv4             = ($equipo.Red.IPv4 | Where-Object { $_ }) -join ', '
-    Programas        = $equipo.Software.Count
-    AlertasCriticas  = @($alertas | Where-Object { $_.Nivel -eq 'Critico' }).Count
-    Avisos           = @($alertas | Where-Object { $_.Nivel -eq 'Aviso' }).Count
-} | Export-Csv -Path "$base.csv" -NoTypeInformation -Delimiter ';' -Encoding UTF8
-
-# 6. CSV de software (una fila por programa)
-$equipo.Software |
-    Select-Object @{ Name = 'Equipo'; Expression = { $equipo.Equipo } }, Nombre, Version, Editor |
-    Export-Csv -Path "${base}_software.csv" -NoTypeInformation -Delimiter ';' -Encoding UTF8
+# 6. CSV de software (una fila por programa y equipo)
+$filasSoftware = foreach ($eq in $equipos) {
+    foreach ($programa in $eq.Software) {
+        [pscustomobject]@{
+            Equipo  = $eq.Equipo
+            Nombre  = $programa.Nombre
+            Version = $programa.Version
+            Editor  = $programa.Editor
+        }
+    }
+}
+if ($filasSoftware) {
+    $filasSoftware | Export-Csv -Path "${base}_software.csv" -NoTypeInformation -Delimiter ';' -Encoding UTF8
+}
 
 # 7. Informe HTML
-ConvertTo-InformeHtml -Equipos @($equipo) | Set-Content -Path "$base.html" -Encoding UTF8
+ConvertTo-InformeHtml -Equipos $equipos | Set-Content -Path "$base.html" -Encoding UTF8
 
 # 8. Mostrar el resultado en pantalla
-Write-Host ''
-Write-Host "Equipo: $($equipo.Equipo)" -ForegroundColor Cyan
+foreach ($eq in $equipos) {
+    Write-Host ''
+    Write-Host "Equipo: $($eq.Equipo)" -ForegroundColor Cyan
 
-if ($alertas.Count -eq 0) {
-    Write-Host '  Sin alertas' -ForegroundColor Green
-}
-else {
-    foreach ($alerta in $alertas) {
-        if ($alerta.Nivel -eq 'Critico') {
-            Write-Host "  [CRÍTICO] $($alerta.Mensaje)" -ForegroundColor Red
-        }
-        else {
-            Write-Host "  [AVISO]   $($alerta.Mensaje)" -ForegroundColor Yellow
+    if ($eq.Alertas.Count -eq 0) {
+        Write-Host '  Sin alertas' -ForegroundColor Green
+    }
+    else {
+        foreach ($alerta in $eq.Alertas) {
+            if ($alerta.Nivel -eq 'Critico') {
+                Write-Host "  [CRÍTICO] $($alerta.Mensaje)" -ForegroundColor Red
+            }
+            else {
+                Write-Host "  [AVISO]   $($alerta.Mensaje)" -ForegroundColor Yellow
+            }
         }
     }
 }
