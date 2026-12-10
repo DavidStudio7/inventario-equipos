@@ -4,6 +4,15 @@ function Get-InventarioEquipo {
     $bios = Get-CimInstance -ClassName Win32_BIOS
     $cpu  = Get-CimInstance -ClassName Win32_Processor
 
+    $discos = @(Get-CimInstance -ClassName Win32_LogicalDisk -Filter 'DriveType=3' | ForEach-Object {
+        [pscustomobject]@{
+            Unidad   = $_.DeviceID
+            TotalGB  = [math]::Round($_.Size / 1GB, 1)
+            LibreGB  = [math]::Round($_.FreeSpace / 1GB, 1)
+            LibrePct = [math]::Round($_.FreeSpace / $_.Size * 100, 1)
+        }
+    })
+
     [pscustomobject]@{
         Equipo           = $cs.Name
         Fabricante       = $cs.Manufacturer
@@ -13,6 +22,7 @@ function Get-InventarioEquipo {
         RamGB            = [math]::Round($cs.TotalPhysicalMemory / 1GB, 1)
         CPU              = $cpu.Name
         UltimoArranque   = $os.LastBootUpTime
+        Discos           = $discos
     }
 }
 
