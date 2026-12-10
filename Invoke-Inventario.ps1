@@ -23,6 +23,22 @@ function Get-InventarioEquipo {
         }
     })
 
+    $rutasSoftware = @(
+        'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*'
+        'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+    )
+
+    $software = @(Get-ItemProperty -Path $rutasSoftware -ErrorAction SilentlyContinue |
+        Where-Object { $_.DisplayName -and $_.SystemComponent -ne 1 } |
+        ForEach-Object {
+            [pscustomobject]@{
+                Nombre  = $_.DisplayName
+                Version = $_.DisplayVersion
+                Editor  = $_.Publisher
+            }
+        } |
+        Sort-Object -Property Nombre)
+
     [pscustomobject]@{
         Equipo           = $cs.Name
         Fabricante       = $cs.Manufacturer
@@ -34,6 +50,7 @@ function Get-InventarioEquipo {
         UltimoArranque   = $os.LastBootUpTime
         Discos           = $discos
         Red              = $red
+        Software         = $software
     }
 }
 
