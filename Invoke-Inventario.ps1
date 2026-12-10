@@ -48,10 +48,64 @@ function Get-InventarioEquipo {
         RamGB            = [math]::Round($cs.TotalPhysicalMemory / 1GB, 1)
         CPU              = $cpu.Name.Trim()
         UltimoArranque   = $os.LastBootUpTime.ToString('dd/MM/yyyy HH:mm')
+        DiasEncendido    = [math]::Round(((Get-Date) - $os.LastBootUpTime).TotalDays, 1)
         Discos           = $discos
         Red              = $red
         Software         = $software
     }
+}
+
+function Get-AlertasEquipo {
+    param(
+        $Equipo,
+        $Umbrales
+    )
+
+    $alertas = @()
+
+    # Regla 1: espacio libre en disco
+    foreach ($disco in $Equipo.Discos) {
+        if ($disco.TotalGB -lt $Umbrales.IgnorarDiscosMenoresDeGB) {
+            continue
+        }
+
+        $texto = "Disco $($disco.Unidad) con $($disco.LibrePct)% libre ($($disco.LibreGB) GB)"
+
+        if ($disco.LibrePct -lt $Umbrales.DiscoCriticoPct) {
+            $alertas += [pscustomobject]@{ Nivel = 'Critico'; Mensaje = $texto }
+        }
+        elseif ($disco.LibrePct -lt $Umbrales.DiscoAvisoPct) {
+            $alertas += [pscustomobject]@{ Nivel = 'Aviso'; Mensaje = $texto }
+        }
+    }
+
+    # Regla 2: memoria RAM
+    if ($Equipo.RamGB -lt $Umbrales.RamMinimaGB) {
+        $alertas += [pscustomobject]@{
+            Nivel   = 'Aviso'
+            Mensaje = "Solo tiene $($Equipo.RamGB) GB de RAM (minimo recomendado: $($Umbrales.RamMinimaGB) GB)"
+        }
+    }
+
+    # Regla 3: dias sin reiniciar
+    if ($Equipo.DiasEncendido -gt $Umbrales.DiasSinReiniciar) {
+        $alertas += [pscustomobject]@{
+            Nivel   = 'Aviso'
+            Mensaje = "Lleva $([math]::Floor($Equipo.DiasEncendido)) dias sin reiniciar"
+        }
+    }
+
+    # Regla 4: sistema operativo sin soporte
+    foreach ($sistema in $Umbrales.SistemasSinSoporte) {
+        if ($Equipo.SistemaOperativo -like "*$sistema*") {
+            $alertas += [pscustomobject]@{
+                Nivel   = 'Critico'
+                Mensaje = "$($Equipo.SistemaOperativo) ya no recibe actualizaciones de seguridad"
+            }
+        }
+    }
+
+    $alertas
 }
 
 # ---------- Programa principal ----------
@@ -64,13 +118,18 @@ if (-not (Test-Path -Path $carpetaSalida)) {
 $fecha = Get-Date -Format 'yyyy-MM-dd_HHmm'
 $base  = Join-Path -Path $carpetaSalida -ChildPath "inventario_$fecha"
 
-# 2. Recoger los datos
-$equipo = Get-InventarioEquipo
+# 2. Cargar los umbrales de las alertas
+$umbrales = Import-PowerShellDataFile -Path (Join-Path -Path $PSScriptRoot -ChildPath 'config\umbrales.psd1')
 
-# 3. JSON con todos los datos
+# 3. Recoger los datos y calcular las alertas
+$equipo  = Get-InventarioEquipo
+$alertas = @(Get-AlertasEquipo -Equipo $equipo -Umbrales $umbrales)
+$equipo | Add-Member -NotePropertyName Alertas -NotePropertyValue $alertas
+
+# 4. JSON con todos los datos
 $equipo | ConvertTo-Json -Depth 4 | Set-Content -Path "$base.json" -Encoding UTF8
 
-# 4. CSV resumen (una fila por equipo)
+# 5. CSV resumen (una fila por equipo)
 $discoC = $equipo.Discos | Where-Object { $_.Unidad -eq 'C:' }
 
 [pscustomobject]@{
@@ -82,15 +141,37 @@ $discoC = $equipo.Discos | Where-Object { $_.Unidad -eq 'C:' }
     RamGB            = $equipo.RamGB
     CPU              = $equipo.CPU
     UltimoArranque   = $equipo.UltimoArranque
+    DiasEncendido    = $equipo.DiasEncendido
     DiscoC_LibreGB   = $discoC.LibreGB
     DiscoC_LibrePct  = $discoC.LibrePct
     IPv4             = ($equipo.Red.IPv4 | Where-Object { $_ }) -join ', '
     Programas        = $equipo.Software.Count
+    AlertasCriticas  = @($alertas | Where-Object { $_.Nivel -eq 'Critico' }).Count
+    Avisos           = @($alertas | Where-Object { $_.Nivel -eq 'Aviso' }).Count
 } | Export-Csv -Path "$base.csv" -NoTypeInformation -Delimiter ';' -Encoding UTF8
 
-# 5. CSV de software (una fila por programa)
+# 6. CSV de software (una fila por programa)
 $equipo.Software |
     Select-Object @{ Name = 'Equipo'; Expression = { $equipo.Equipo } }, Nombre, Version, Editor |
     Export-Csv -Path "${base}_software.csv" -NoTypeInformation -Delimiter ';' -Encoding UTF8
 
-Write-Host "Inventario de $($equipo.Equipo) guardado en: $carpetaSalida" -ForegroundColor Green
+# 7. Mostrar el resultado en pantalla
+Write-Host ''
+Write-Host "Equipo: $($equipo.Equipo)" -ForegroundColor Cyan
+
+if ($alertas.Count -eq 0) {
+    Write-Host '  Sin alertas' -ForegroundColor Green
+}
+else {
+    foreach ($alerta in $alertas) {
+        if ($alerta.Nivel -eq 'Critico') {
+            Write-Host "  [CRITICO] $($alerta.Mensaje)" -ForegroundColor Red
+        }
+        else {
+            Write-Host "  [AVISO]   $($alerta.Mensaje)" -ForegroundColor Yellow
+        }
+    }
+}
+
+Write-Host ''
+Write-Host "Archivos guardados en: $carpetaSalida" -ForegroundColor Green
